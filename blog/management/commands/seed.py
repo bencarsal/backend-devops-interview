@@ -26,9 +26,13 @@ class Command(BaseCommand):
         parser.add_argument("--force", action="store_true", help="Seed even if data exists")
 
     def handle(self, *args, **opts):
-        if User.objects.exists() and not opts["force"]:
-            self.stdout.write("Database already has users; pass --force to seed anyway.")
-            return
+        if User.objects.exists():
+            if not opts["force"]:
+                self.stdout.write("Database already has users; pass --force to seed anyway.")
+                return
+            self.stdout.write("Clearing existing database tables...")
+            User.objects.all().delete()
+            Tag.objects.all().delete()
 
         fake = Faker()
         Faker.seed(42)
@@ -68,7 +72,10 @@ class Command(BaseCommand):
         title_pool = [fake.sentence(nb_words=8).rstrip(".") for _ in range(TITLE_POOL_SIZE)]
         body_pool = [fake.text(max_nb_chars=600) for _ in range(BODY_POOL_SIZE)]
 
+        import itertools
+
         author_weights = _power_law_weights(len(user_ids), top_n=10, top_share=0.3)
+        author_cum_weights = list(itertools.accumulate(author_weights))
 
         self.stdout.write(f"Seeding {NUM_POSTS} posts...")
         recent_days = 180
@@ -81,7 +88,7 @@ class Command(BaseCommand):
                         ts = _random_time(recency_cutoff, now)
                     else:
                         ts = _random_time(three_years_ago, now)
-                    author_id = random.choices(user_ids, weights=author_weights, k=1)[0]
+                    author_id = random.choices(user_ids, cum_weights=author_cum_weights, k=1)[0]
                     chunk.append(
                         Post(
                             author_id=author_id,
@@ -119,20 +126,22 @@ class Command(BaseCommand):
 
         self.stdout.write(f"Seeding {NUM_COMMENTS} comments...")
         post_weights = _long_tail_weights(len(post_ids), top_pct=0.01, top_share=0.5)
-        for chunk_start in range(0, NUM_COMMENTS, BATCH):
-            chunk = []
-            for _ in range(chunk_start, min(chunk_start + BATCH, NUM_COMMENTS)):
-                pid = random.choices(post_ids, weights=post_weights, k=1)[0]
-                aid = random.choices(user_ids, weights=author_weights, k=1)[0]
-                chunk.append(
-                    Comment(
-                        post_id=pid,
-                        author_id=aid,
-                        body=fake.sentence(nb_words=random.randint(5, 30)),
-                        created_at=_random_time(three_years_ago, now),
+        post_cum_weights = list(itertools.accumulate(post_weights))
+        with transaction.atomic():
+            for chunk_start in range(0, NUM_COMMENTS, BATCH):
+                chunk = []
+                for _ in range(chunk_start, min(chunk_start + BATCH, NUM_COMMENTS)):
+                    pid = random.choices(post_ids, cum_weights=post_cum_weights, k=1)[0]
+                    aid = random.choices(user_ids, cum_weights=author_cum_weights, k=1)[0]
+                    chunk.append(
+                        Comment(
+                            post_id=pid,
+                            author_id=aid,
+                            body=fake.sentence(nb_words=random.randint(5, 30)),
+                            created_at=_random_time(three_years_ago, now),
+                        )
                     )
-                )
-            Comment.objects.bulk_create(chunk, batch_size=BATCH)
+                Comment.objects.bulk_create(chunk, batch_size=BATCH)
 
         self.stdout.write(self.style.SUCCESS("Done."))
 

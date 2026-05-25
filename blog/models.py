@@ -1,10 +1,12 @@
+from django.contrib.postgres.indexes import GinIndex
+from django.contrib.postgres.search import SearchVector
 from django.db import models
 from django.utils import timezone
 
 
 class User(models.Model):
     username = models.CharField(max_length=64, unique=True)
-    email = models.CharField(max_length=255)
+    email = models.CharField(max_length=255, db_index=True)
     display_name = models.CharField(max_length=128)
     bio = models.TextField(blank=True)
     created_at = models.DateTimeField(default=timezone.now)
@@ -31,6 +33,15 @@ class Post(models.Model):
     created_at = models.DateTimeField(default=timezone.now)
     updated_at = models.DateTimeField(auto_now=True)
     tags = models.ManyToManyField(Tag, related_name="posts", blank=True)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["is_published", "-created_at"]),
+            GinIndex(
+                SearchVector("title", "body", config="english"),
+                name="post_search_idx",
+            ),
+        ]
 
     def __str__(self) -> str:
         return self.title
